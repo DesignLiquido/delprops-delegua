@@ -1,0 +1,170 @@
+name: Binários
+
+# Compila os binários nativos do pacote com `@designliquido/delegua-llvm` para todos os alvos.
+# Em tags `v*` ou quando acionado com `publicar_release: true` (ex.: pela pacoteca-api),
+# publica os binários e o arquivo `SHA256SUMS` como GitHub Release.
+on:
+  push:
+    branches:
+      - main
+      - principal
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - principal
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag ou commit a compilar'
+        required: false
+        default: ''
+      publicar_release:
+        description: 'Publicar GitHub Release com os binários'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION_MAJOR: 23
+  DELEGUA_LLVM_NPM: '^11.2.0'
+  ZIG_VERSION: 0.17.0
+  ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  compilar:
+    name: Compilar binários
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      versao: ${{ steps.manifesto.outputs.versao }}
+
+    env:
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.cache-zig
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Ler pacoteca.jsonc
+        id: manifesto
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+
+          conteudo = open('pacoteca.jsonc', encoding='utf-8').read()
+          conteudo = re.sub(r'//[^\n]*', '', conteudo)
+          conteudo = re.sub(r'/\*.*?\*/', '', conteudo, flags=re.DOTALL)
+          dados = json.loads(conteudo)
+
+          versao = dados['versao']
+          ref_type = os.environ.get('GITHUB_REF_TYPE', '')
+          ref_name = os.environ.get('GITHUB_REF_NAME', '')
+          if ref_type == 'tag' and ref_name != f'v{versao}':
+              raise SystemExit(f"::error::A tag {ref_name} não corresponde à versão {versao} do pacoteca.jsonc")
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write(f"versao={versao}\n")
+          PY
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      - name: LLVM ${{ env.LLVM_VERSION_MAJOR }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gnupg lsb-release software-properties-common ninja-build
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ env.LLVM_VERSION_MAJOR }} main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y llvm-${{ env.LLVM_VERSION_MAJOR }}-dev
+          echo "LLVM_DIR=/usr/lib/llvm-${{ env.LLVM_VERSION_MAJOR }}/cmake" >> "$GITHUB_ENV"
+
+      - name: Zig ${{ env.ZIG_VERSION }}
+        run: |
+          arquivo="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          curl -sSfL "https://ziglang.org/download/${ZIG_VERSION}/${arquivo}" -o "${RUNNER_TEMP}/${arquivo}"
+          echo "${ZIG_SHA256}  ${RUNNER_TEMP}/${arquivo}" | sha256sum -c -
+          tar -xf "${RUNNER_TEMP}/${arquivo}" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Instalar @designliquido/delegua-llvm
+        run: |
+          npm install --prefix "$RUNNER_TEMP/delegua-llvm" --no-audit --no-fund "@designliquido/delegua-llvm@$DELEGUA_LLVM_NPM"
+          echo "$RUNNER_TEMP/delegua-llvm/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Compilar para todos os alvos
+        run: |
+          mkdir -p binarios
+          python3 - <<'PY'
+          import json, re, subprocess
+
+          conteudo = open('pacoteca.jsonc', encoding='utf-8').read()
+          conteudo = re.sub(r'//[^\n]*', '', conteudo)
+          conteudo = re.sub(r'/\*.*?\*/', '', conteudo, flags=re.DOTALL)
+          dados = json.loads(conteudo)
+
+          executaveis = dados.get('executaveis') or {}
+          if executaveis:
+              alvos_entrada = list(executaveis.items())
+          else:
+              ponto = dados.get('pontoDeEntrada')
+              if not ponto:
+                  raise SystemExit('pacoteca.jsonc não define executaveis nem pontoDeEntrada')
+              alvos_entrada = [(dados['nome'], ponto)]
+
+          alvos = [
+              'linux-amd64',
+              'linux-arm64',
+              'darwin-amd64',
+              'darwin-arm64',
+              'windows-amd64',
+              'windows-arm64',
+          ]
+
+          for nome_bin, entrada in alvos_entrada:
+              for alvo in alvos:
+                  saida = f"binarios/{nome_bin}-{alvo}"
+                  print(f"Compilando {entrada} -> {saida} ({alvo})")
+                  subprocess.run(
+                      ['delegua-llvm', entrada, '--alvo', alvo, '-o', saida],
+                      check=True,
+                  )
+          PY
+          (cd binarios && sha256sum * > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binarios
+          path: binarios/
+          if-no-files-found: error
+
+  publicar:
+    name: Publicar GitHub Release
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publicar_release)
+    needs: compilar
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binarios
+          path: binarios
+
+      - name: Publicar Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.compilar.outputs.versao }}
+          name: v${{ needs.compilar.outputs.versao }}
+          files: binarios/*
+          generate_release_notes: true
