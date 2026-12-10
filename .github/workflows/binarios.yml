@@ -105,7 +105,7 @@ jobs:
         run: |
           mkdir -p binarios
           python3 - <<'PY'
-          import json, re, subprocess
+          import json, os, re, subprocess
 
           conteudo = open('pacoteca.jsonc', encoding='utf-8').read()
           conteudo = re.sub(r'//[^\n]*', '', conteudo)
@@ -135,7 +135,7 @@ jobs:
                   saida = f"binarios/{nome_bin}-{alvo}"
                   print(f"Compilando {entrada} -> {saida} ({alvo})")
                   subprocess.run(
-                      ['delegua-llvm', entrada, '--alvo', alvo, '--compilador-c', 'zig cc', '-o', saida],
+                      ['delegua-llvm', entrada, '--alvo', alvo, '--compilador-c', 'zig cc', '-o', os.path.abspath(saida)],
                       check=True,
                   )
           PY
