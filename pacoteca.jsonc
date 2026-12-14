@@ -1,7 +1,7 @@
 {
   "nome": "delprops",
   "descricao": "Especificação, análise e validação do formato de arquivo .delprops do ecossistema Delégua, escrito em Delégua.",
-  "versao": "0.1.0",
+  "versao": "0.1.1",
   "realizacoes": ["node", "llvm"],
   "pontoDeEntrada": "fontes/delprops.delegua",
   "simbolos": [
