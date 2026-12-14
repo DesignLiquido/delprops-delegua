@@ -1,6 +1,7 @@
 name: Binários
 
-# Compila os binários nativos do pacote com `@designliquido/delegua-llvm` para todos os alvos.
+# Compila as bibliotecas dinâmicas nativas do pacote com `@designliquido/delegua-llvm`
+# para todos os alvos (.so, .dylib, .dll).
 # Em tags `v*` ou quando acionado com `publicar_release: true` (ex.: pela pacoteca-api),
 # publica os binários e o arquivo `SHA256SUMS` como GitHub Release.
 on:
@@ -31,14 +32,14 @@ permissions:
 
 env:
   LLVM_VERSION_MAJOR: 23
-  DELEGUA_LLVM_NPM: '^11.2.1'
+  DELEGUA_LLVM_NPM: '^11.3.1'
   ZIG_VERSION: 0.17.0
   ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   compilar:
-    name: Compilar binários
+    name: Compilar bibliotecas dinâmicas
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -59,8 +60,12 @@ jobs:
           import json, os, re
 
           conteudo = open('pacoteca.jsonc', encoding='utf-8').read()
-          conteudo = re.sub(r'//[^\n]*', '', conteudo)
-          conteudo = re.sub(r'/\*.*?\*/', '', conteudo, flags=re.DOTALL)
+          conteudo = re.sub(
+              r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/',
+              lambda m: m.group(0) if m.group(0).startswith('"') else '',
+              conteudo,
+              flags=re.DOTALL,
+          )
           dados = json.loads(conteudo)
 
           versao = dados['versao']
@@ -101,25 +106,25 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/delegua-llvm" --no-audit --no-fund "@designliquido/delegua-llvm@$DELEGUA_LLVM_NPM"
           echo "$RUNNER_TEMP/delegua-llvm/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - name: Compilar para todos os alvos
+      - name: Compilar bibliotecas dinâmicas para todos os alvos
         run: |
           mkdir -p binarios
           python3 - <<'PY'
           import json, os, re, subprocess
 
           conteudo = open('pacoteca.jsonc', encoding='utf-8').read()
-          conteudo = re.sub(r'//[^\n]*', '', conteudo)
-          conteudo = re.sub(r'/\*.*?\*/', '', conteudo, flags=re.DOTALL)
+          conteudo = re.sub(
+              r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/',
+              lambda m: m.group(0) if m.group(0).startswith('"') else '',
+              conteudo,
+              flags=re.DOTALL,
+          )
           dados = json.loads(conteudo)
 
-          executaveis = dados.get('executaveis') or {}
-          if executaveis:
-              alvos_entrada = list(executaveis.items())
-          else:
-              ponto = dados.get('pontoDeEntrada')
-              if not ponto:
-                  raise SystemExit('pacoteca.jsonc não define executaveis nem pontoDeEntrada')
-              alvos_entrada = [(dados['nome'], ponto)]
+          nome = dados['nome']
+          ponto = dados.get('pontoDeEntrada')
+          if not ponto:
+              raise SystemExit('pacoteca.jsonc não define pontoDeEntrada')
 
           alvos = [
               'linux-amd64',
@@ -130,14 +135,22 @@ jobs:
               'windows-arm64',
           ]
 
-          for nome_bin, entrada in alvos_entrada:
-              for alvo in alvos:
-                  saida = f"binarios/{nome_bin}-{alvo}"
-                  print(f"Compilando {entrada} -> {saida} ({alvo})")
-                  subprocess.run(
-                      ['delegua-llvm', entrada, '--alvo', alvo, '--compilador-c', 'zig cc', '-o', os.path.abspath(saida)],
-                      check=True,
-                  )
+          for alvo in alvos:
+              if alvo.startswith('windows-'):
+                  nome_lib = f"{nome}-{alvo}.dll"
+              elif alvo.startswith('darwin-'):
+                  nome_lib = f"lib{nome}-{alvo}.dylib"
+              else:
+                  nome_lib = f"lib{nome}-{alvo}.so"
+
+              saida = os.path.abspath(f"binarios/{nome_lib}")
+              print(f"Compilando {ponto} -> {saida} ({alvo})")
+              subprocess.run(
+                  ['delegua-llvm', ponto, '--biblioteca', '--alvo', alvo, '--compilador-c', 'zig cc', '-o', saida],
+                  check=True,
+              )
+              if not os.path.isfile(saida):
+                  raise SystemExit(f"{alvo}: a biblioteca dinâmica não foi gerada em {saida}")
           PY
           (cd binarios && sha256sum * > SHA256SUMS)
 
